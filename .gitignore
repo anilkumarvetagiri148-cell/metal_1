@@ -1,0 +1,14 @@
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+functions/lib
+functions/node_modules
+.firebase
+firebase-debug.log
+firebase-debug.*.log
+serviceAccountKey.json
+tsconfig.tsbuildinfo

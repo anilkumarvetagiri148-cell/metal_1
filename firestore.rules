@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.admin == true
+        && exists(/databases/$(database)/documents/admin/$(request.auth.uid));
+    }
+
+    // Categories: strictly public read for Iron, Zinc, Steel; admin write only
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin() && categoryId in ['iron', 'zinc', 'steel'];
+    }
+
+    // Products: public catalog read; admin write only
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && request.resource.data.category in ['iron', 'zinc', 'steel']
+        && request.resource.data.pricePerUnit is number
+        && request.resource.data.pricePerUnit >= 0
+        && request.resource.data.stock is number
+        && request.resource.data.stock >= 0
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2;
+      allow delete: if isAdmin();
+    }
+
+    // Users: owners can read their own profile and update only safe profile fields.
+    // role, phoneVerified, emailVerified, email, phoneNumber are managed exclusively by Cloud Functions / Admin SDK.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if false; // Created via completeUserProfile Cloud Function
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'wishlist', 'updatedAt']);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Admin roster: readable by owner or admin; writable exclusively via Cloud Functions / Admin SDK
+    match /admin/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    // Cart: private per-user cart document
+    match /cart/{uid} {
+      allow read, create, update, delete: if isOwner(uid) || isAdmin();
+    }
+
+    // Saved Addresses: private per-user address records
+    match /addresses/{addressId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.street is string
+        && request.resource.data.city is string
+        && request.resource.data.state is string
+        && request.resource.data.postalCode is string;
+      allow update: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin())
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Orders: created exclusively via transactional createOrderFromCart Cloud Function
+    // so prices, totals, and stock decrements cannot be tampered with by clients.
+    match /orders/{orderId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if false;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Quotations: customers can create pending quotes with no pre-approved pricing;
+    // only admins can approve/reject or set quotedPrice/validUntil.
+    match /quotations/{quoteId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.quotedPrice == null
+        && request.resource.data.adminNotes == ''
+        && request.resource.data.validUntil == ''
+        && request.resource.data.category in ['iron', 'zinc', 'steel']
+        && request.resource.data.quantity is number
+        && request.resource.data.quantity > 0;
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Contact form messages: public submit with bounded lengths; admin-only read/manage
+    match /messages/{messageId} {
+      allow create: if request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.email is string
+        && request.resource.data.email.size() >= 5
+        && request.resource.data.email.size() <= 200
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 10
+        && request.resource.data.message.size() <= 3000
+        && request.resource.data.status == 'new';
+      allow read, update, delete: if isAdmin();
+    }
+  }
+}
