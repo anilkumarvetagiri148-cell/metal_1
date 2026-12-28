@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import { X, FileText, Send, Loader2 } from 'lucide-react';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../lib/firebase';
-import { saveLocalQuote } from '../lib/localAuth';
+import { apiRequest } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Product } from '../types';
@@ -15,7 +13,7 @@ interface QuoteModalProps {
 }
 
 export const QuoteModal: React.FC<QuoteModalProps> = ({ product, open, onClose }) => {
-  const { firebaseUser, profile, isSignedIn } = useAuth();
+  const { profile, isSignedIn } = useAuth();
   const toast = useToast();
 
   const [companyName, setCompanyName] = useState('');
@@ -43,44 +41,27 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ product, open, onClose }
 
     setSubmitting(true);
     try {
-      const quoteNumber = `QT-${Date.now().toString().slice(-6)}`;
-      const payload = {
-        quoteNumber,
-        userId: firebaseUser?.uid || profile.uid,
-        customerName: customerName.trim(),
-        customerEmail: customerEmail.trim(),
-        customerPhone: customerPhone.trim(),
-        companyName: companyName.trim(),
-        productId: product.id,
-        productName: product.name,
-        category: product.category,
-        quantity: Number(quantity),
-        unit: product.unit,
-        targetPrice: targetPrice ? Number(targetPrice) : null,
-        deliveryLocation: deliveryLocation.trim(),
-        notes: notes.trim(),
-        status: 'pending' as const,
-        quotedPrice: null,
-        adminNotes: '',
-        validUntil: '',
-      };
-
-      if (!isFirebaseConfigured || !db || !firebaseUser) {
-        saveLocalQuote({
-          id: `local-qt-${Date.now()}`,
-          ...payload,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-      } else {
-        await addDoc(collection(db, 'quotations'), {
-          ...payload,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      toast.success('Quotation requested', `Reference ${quoteNumber} saved to your dashboard.`);
+      const res = await apiRequest<{ quotation: { quoteNumber: string } }>('/api/quotations', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerName: customerName.trim(),
+          customerEmail: customerEmail.trim(),
+          customerPhone: customerPhone.trim(),
+          companyName: companyName.trim(),
+          productId: product.id,
+          productName: product.name,
+          category: product.category,
+          quantity: Number(quantity),
+          unit: product.unit,
+          targetPrice: targetPrice ? Number(targetPrice) : null,
+          deliveryLocation: deliveryLocation.trim(),
+          notes: notes.trim(),
+        }),
+      });
+      toast.success(
+        'Quotation requested',
+        `Reference ${res.quotation.quoteNumber} saved to your dashboard.`
+      );
       onClose();
     } catch (err) {
       toast.error(

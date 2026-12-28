@@ -17,6 +17,7 @@
     "deploy:all": "powershell -ExecutionPolicy Bypass -File scripts/deploy.ps1"
   },
   "dependencies": {
+    "creatorconnect-ai": "file:../content_AI",
     "firebase": "^11.1.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

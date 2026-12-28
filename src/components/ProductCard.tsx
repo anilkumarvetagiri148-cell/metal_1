@@ -19,9 +19,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
   const isSaved = wishlist.includes(product.id);
 
+  const isAvailable =
+    product.active !== false &&
+    product.availabilityStatus !== 'discontinued' &&
+    product.inStock &&
+    product.stock > 0;
+
   const handleAdd = (e: React.MouseEvent) => {
     e.preventDefault();
-    if (!product.inStock || product.stock <= 0) {
+    if (!isAvailable) {
       toast.warning('Out of stock', 'Use Request a Quote on the product page for restock ETA.');
       return;
     }
@@ -79,12 +85,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           </span>
           <span
             className={`rounded px-2 py-0.5 font-semibold ${
-              product.inStock && product.stock > 0
+              isAvailable
                 ? 'bg-emerald-500/90 text-white'
                 : 'bg-red-500/90 text-white'
             }`}
           >
-            {product.inStock && product.stock > 0 ? 'In Stock' : 'Out of Stock'}
+            {isAvailable ? 'In Stock' : 'Out of Stock'}
           </span>
         </div>
       </Link>
@@ -127,7 +133,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             <button
               type="button"
               onClick={handleAdd}
-              disabled={!product.inStock || product.stock <= 0}
+              disabled={!isAvailable}
               className="btn-primary px-3 py-2 text-xs"
               title="Add to Cart"
             >

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Phone, Mail, MapPin, Clock, Send, MessageCircle, Loader2, CheckCircle2 } from 'lucide-react';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../lib/firebase';
+import { apiRequest } from '../lib/api';
 import { siteConfig, buildWhatsAppUrl } from '../config/site';
 import { useToast } from '../contexts/ToastContext';
 
@@ -27,25 +26,18 @@ export const ContactPage: React.FC = () => {
       toast.error('Message too short', 'Please provide at least 10 characters.');
       return;
     }
-    if (!isFirebaseConfigured || !db) {
-      toast.warning(
-        'Backend not configured',
-        'Add your Firebase keys in .env to save contact inquiries to Cloud Firestore.'
-      );
-      return;
-    }
-
     setSubmitting(true);
     try {
-      await addDoc(collection(db, 'messages'), {
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        company: company.trim(),
-        subject,
-        message: message.trim(),
-        status: 'new',
-        createdAt: serverTimestamp(),
+      await apiRequest('/api/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          company: company.trim(),
+          subject,
+          message: message.trim(),
+        }),
       });
       setSubmitted(true);
       setName('');
@@ -145,15 +137,31 @@ export const ContactPage: React.FC = () => {
                 </li>
               </ul>
 
-              <a
-                href={buildWhatsAppUrl('Hello IronPeak Metals, I need assistance with a material order.')}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
-              >
-                <MessageCircle className="h-4.5 w-4.5" />
-                Chat Directly on WhatsApp
-              </a>
+              <div className="mt-6 grid gap-2.5">
+                <a
+                  href={`mailto:${siteConfig.email}`}
+                  className="btn-primary w-full justify-center py-2.5 text-sm"
+                >
+                  <Mail className="h-4.5 w-4.5" />
+                  Email Us
+                </a>
+                <a
+                  href={`tel:${siteConfig.phone.replace(/\s+/g, '')}`}
+                  className="btn-navy w-full justify-center py-2.5 text-sm"
+                >
+                  <Phone className="h-4.5 w-4.5" />
+                  Call Sales Desk
+                </a>
+                <a
+                  href={buildWhatsAppUrl('Hello, I would like to enquire about Iron, Zinc & Steel materials.')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
+                >
+                  <MessageCircle className="h-4.5 w-4.5" />
+                  WhatsApp Enquiry
+                </a>
+              </div>
             </div>
           </div>
 

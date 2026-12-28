@@ -12,3 +12,9 @@ firebase-debug.log
 firebase-debug.*.log
 serviceAccountKey.json
 tsconfig.tsbuildinfo
+server/node_modules
+server/dist
+server/data
+server/uploads
+server/.env
+!server/.env.example

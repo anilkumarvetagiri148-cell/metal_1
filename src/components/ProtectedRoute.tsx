@@ -23,7 +23,7 @@ export const CustomerRoute: React.FC<{ children: React.ReactNode }> = ({ childre
 };
 
 export const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, isAdmin, loading } = useAuth();
+  const { isSignedIn, isAdmin, loading } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -34,7 +34,7 @@ export const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }
     );
   }
 
-  if (!firebaseUser || !isAdmin) {
+  if (!isSignedIn || !isAdmin) {
     return <Navigate to="/admin/login" state={{ from: location.pathname }} replace />;
   }
 

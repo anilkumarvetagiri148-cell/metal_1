@@ -1,19 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  collection,
-  onSnapshot,
-  doc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  serverTimestamp,
-  query,
-  orderBy,
-} from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { httpsCallable } from 'firebase/functions';
-import {
   LayoutDashboard,
   Package,
   ShoppingBag,
@@ -32,6 +19,11 @@ import {
   Boxes,
   IndianRupee,
   AlertTriangle,
+  Search,
+  Eye,
+  Power,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -45,7 +37,7 @@ import {
   Pie,
   Cell,
 } from 'recharts';
-import { db, storage, functions, isFirebaseConfigured } from '../lib/firebase';
+import { apiRequest, uploadImageFile } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useCatalog } from '../contexts/CatalogContext';
 import { useToast } from '../contexts/ToastContext';
@@ -53,6 +45,7 @@ import { formatCurrency, formatTimestamp } from '../config/site';
 import { CategoryBadge, OrderStatusBadge, QuoteStatusBadge } from '../components/StatusBadge';
 import { Logo } from '../components/Logo';
 import type {
+  AvailabilityStatus,
   ContactMessage,
   MaterialCategory,
   Order,
@@ -85,6 +78,8 @@ const EMPTY_FORM: {
   pricePerUnit: number;
   unit: PriceUnit;
   stock: number;
+  active: boolean;
+  availabilityStatus: AvailabilityStatus;
   featured: boolean;
   minOrderQty: number;
   images: string[];
@@ -103,15 +98,27 @@ const EMPTY_FORM: {
   pricePerUnit: 120,
   unit: 'kg',
   stock: 500,
+  active: true,
+  availabilityStatus: 'in_stock',
   featured: false,
   minOrderQty: 10,
   images: ['/images/cat-steel.jpg'],
   specificationsText: 'Standard: ASTM A240\nFinish: 2B Matte',
 };
 
+const PRODUCTS_PER_PAGE = 8;
+
+type ProductSortOption =
+  | 'default'
+  | 'price_asc'
+  | 'price_desc'
+  | 'stock_asc'
+  | 'stock_desc'
+  | 'name_asc';
+
 export const AdminDashboardPage: React.FC = () => {
   const { logout, profile } = useAuth();
-  const { products } = useCatalog();
+  const { allProducts: products, subcategoriesByCategory, refreshCatalog } = useCatalog();
   const toast = useToast();
   const navigate = useNavigate();
 
@@ -120,6 +127,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [quotations, setQuotations] = useState<Quotation[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [messages, setMessages] = useState<ContactMessage[]>([]);
+
+  // Manage Products table controls
+  const [productSearch, setProductSearch] = useState('');
+  const [productCategoryFilter, setProductCategoryFilter] = useState<'all' | MaterialCategory>('all');
+  const [productSort, setProductSort] = useState<ProductSortOption>('default');
+  const [productPage, setProductPage] = useState(1);
 
   // Product modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -135,36 +148,26 @@ export const AdminDashboardPage: React.FC = () => {
   const [adminNotes, setAdminNotes] = useState('');
   const [reviewing, setReviewing] = useState(false);
 
+  const refreshAdminData = async () => {
+    try {
+      const [oRes, qRes, uRes, mRes] = await Promise.all([
+        apiRequest<{ orders: Order[] }>('/api/orders'),
+        apiRequest<{ quotations: Quotation[] }>('/api/quotations'),
+        apiRequest<{ users: UserProfile[] }>('/api/admin/users'),
+        apiRequest<{ messages: ContactMessage[] }>('/api/messages'),
+      ]);
+      setOrders(oRes.orders || []);
+      setQuotations(qRes.quotations || []);
+      setUsers(uRes.users || []);
+      setMessages(mRes.messages || []);
+    } catch {
+      // handled gracefully
+    }
+  };
+
   useEffect(() => {
-    if (!isFirebaseConfigured || !db) return;
-
-    const uOrders = onSnapshot(
-      query(collection(db, 'orders'), orderBy('createdAt', 'desc')),
-      (s) => setOrders(s.docs.map((d) => ({ ...(d.data() as Order), id: d.id }))),
-      () => {}
-    );
-    const uQuotes = onSnapshot(
-      query(collection(db, 'quotations'), orderBy('createdAt', 'desc')),
-      (s) => setQuotations(s.docs.map((d) => ({ ...(d.data() as Quotation), id: d.id }))),
-      () => {}
-    );
-    const uUsers = onSnapshot(
-      collection(db, 'users'),
-      (s) => setUsers(s.docs.map((d) => ({ ...(d.data() as UserProfile), uid: d.id }))),
-      () => {}
-    );
-    const uMessages = onSnapshot(
-      query(collection(db, 'messages'), orderBy('createdAt', 'desc')),
-      (s) => setMessages(s.docs.map((d) => ({ ...(d.data() as ContactMessage), id: d.id }))),
-      () => {}
-    );
-
-    return () => {
-      uOrders();
-      uQuotes();
-      uUsers();
-      uMessages();
-    };
+    refreshAdminData();
+    refreshCatalog();
   }, []);
 
   const totalSales = useMemo(
@@ -198,6 +201,64 @@ export const AdminDashboardPage: React.FC = () => {
     ];
   }, [products]);
 
+  const productStats = useMemo(() => {
+    const ironCount = products.filter((p) => p.category === 'iron').length;
+    const zincCount = products.filter((p) => p.category === 'zinc').length;
+    const steelCount = products.filter((p) => p.category === 'steel').length;
+    const activeCount = products.filter(
+      (p) => p.active !== false && p.availabilityStatus !== 'discontinued'
+    ).length;
+    const outOfStockCount = products.filter(
+      (p) => !p.inStock || p.stock <= 0 || p.availabilityStatus === 'out_of_stock'
+    ).length;
+    return {
+      total: products.length,
+      ironCount,
+      zincCount,
+      steelCount,
+      activeCount,
+      outOfStockCount,
+    };
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    const list = products.filter((p) => {
+      if (productCategoryFilter !== 'all' && p.category !== productCategoryFilter) return false;
+      if (q) {
+        const hay = `${p.name} ${p.subType} ${p.category} ${p.grade} ${p.slug}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    switch (productSort) {
+      case 'price_asc':
+        return [...list].sort((a, b) => a.pricePerUnit - b.pricePerUnit);
+      case 'price_desc':
+        return [...list].sort((a, b) => b.pricePerUnit - a.pricePerUnit);
+      case 'stock_asc':
+        return [...list].sort((a, b) => a.stock - b.stock);
+      case 'stock_desc':
+        return [...list].sort((a, b) => b.stock - a.stock);
+      case 'name_asc':
+        return [...list].sort((a, b) => a.name.localeCompare(b.name));
+      default:
+        return list;
+    }
+  }, [products, productSearch, productCategoryFilter, productSort]);
+
+  const totalProductPages = Math.max(1, Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE));
+  const safeProductPage = Math.min(productPage, totalProductPages);
+  const paginatedProducts = useMemo(() => {
+    const start = (safeProductPage - 1) * PRODUCTS_PER_PAGE;
+    return filteredProducts.slice(start, start + PRODUCTS_PER_PAGE);
+  }, [filteredProducts, safeProductPage]);
+
+  useEffect(() => {
+    setProductPage(1);
+  }, [productSearch, productCategoryFilter, productSort]);
+
   const openCreateModal = () => {
     setEditingId(null);
     setForm(EMPTY_FORM);
@@ -206,6 +267,8 @@ export const AdminDashboardPage: React.FC = () => {
 
   const openEditModal = (p: Product) => {
     setEditingId(p.id);
+    const derivedStatus: AvailabilityStatus =
+      p.availabilityStatus || (p.inStock && p.stock > 0 ? 'in_stock' : 'out_of_stock');
     setForm({
       id: p.id,
       name: p.name,
@@ -220,6 +283,8 @@ export const AdminDashboardPage: React.FC = () => {
       pricePerUnit: p.pricePerUnit,
       unit: p.unit,
       stock: p.stock,
+      active: p.active !== false,
+      availabilityStatus: derivedStatus,
       featured: p.featured,
       minOrderQty: p.minOrderQty || 1,
       images: p.images || [],
@@ -233,21 +298,15 @@ export const AdminDashboardPage: React.FC = () => {
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!storage) {
-      toast.warning('Storage not configured');
-      return;
-    }
     if (file.size > 5 * 1024 * 1024) {
       toast.error('File too large', 'Product images must be under 5 MB.');
       return;
     }
     setUploadingImage(true);
     try {
-      const storageRef = ref(storage, `products/${Date.now()}-${file.name}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
+      const url = await uploadImageFile(file);
       setForm((prev) => ({ ...prev, images: [url, ...prev.images] }));
-      toast.success('Image uploaded to Firebase Storage');
+      toast.success('Image uploaded successfully');
     } catch (err) {
       toast.error('Upload failed', err instanceof Error ? err.message : undefined);
     } finally {
@@ -257,17 +316,12 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!db) {
-      toast.warning('Firestore not configured');
-      return;
-    }
     const slug =
       form.slug.trim() ||
       form.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
-    const docId = editingId || slug;
 
     const specs: Record<string, string> = {};
     form.specificationsText
@@ -283,12 +337,19 @@ export const AdminDashboardPage: React.FC = () => {
 
     setSavingProduct(true);
     try {
+      const cleanSubType = form.subType.trim();
+      const stockQty = Math.max(0, Number(form.stock) || 0);
+      const isAvailable =
+        form.active &&
+        form.availabilityStatus !== 'discontinued' &&
+        form.availabilityStatus !== 'out_of_stock' &&
+        stockQty > 0;
+
       const payload = {
-        id: docId,
         slug,
         name: form.name.trim(),
         category: form.category,
-        subType: form.subType.trim(),
+        subType: cleanSubType,
         description: form.description.trim(),
         grade: form.grade.trim(),
         availableSizes: form.availableSizes
@@ -297,22 +358,31 @@ export const AdminDashboardPage: React.FC = () => {
           .filter(Boolean),
         thickness: form.thickness.trim(),
         weight: form.weight.trim(),
-        pricePerUnit: Number(form.pricePerUnit),
+        pricePerUnit: Math.max(0, Number(form.pricePerUnit) || 0),
         unit: form.unit,
-        stock: Number(form.stock),
-        inStock: Number(form.stock) > 0,
+        stock: stockQty,
+        inStock: isAvailable,
+        active: form.active,
+        availabilityStatus: form.availabilityStatus,
         featured: form.featured,
         minOrderQty: Math.max(1, Number(form.minOrderQty) || 1),
         images: form.images.length > 0 ? form.images : [`/images/cat-${form.category}.jpg`],
         specifications: specs,
-        updatedAt: serverTimestamp(),
       };
 
-      await setDoc(
-        doc(db, 'products', docId),
-        editingId ? payload : { ...payload, createdAt: serverTimestamp() },
-        { merge: true }
-      );
+      if (editingId) {
+        await apiRequest(`/api/products/${editingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiRequest('/api/products', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+
+      await refreshCatalog();
       toast.success(editingId ? 'Product updated' : 'Product created', form.name);
       setModalOpen(false);
     } catch (err) {
@@ -322,11 +392,28 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleToggleProductActive = async (product: Product) => {
+    const nextActive = product.active === false;
+    try {
+      await apiRequest(`/api/products/${product.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: nextActive }),
+      });
+      await refreshCatalog();
+      toast.success(
+        nextActive ? 'Product activated' : 'Product deactivated',
+        `${product.name} is now ${nextActive ? 'visible' : 'hidden'} on the storefront.`
+      );
+    } catch (err) {
+      toast.error('Update failed', err instanceof Error ? err.message : undefined);
+    }
+  };
+
   const handleDeleteProduct = async (product: Product) => {
-    if (!db) return;
     if (!window.confirm(`Delete "${product.name}" permanently from catalog?`)) return;
     try {
-      await deleteDoc(doc(db, 'products', product.id));
+      await apiRequest(`/api/products/${product.id}`, { method: 'DELETE' });
+      await refreshCatalog();
       toast.success('Product deleted', product.name);
     } catch (err) {
       toast.error('Delete failed', err instanceof Error ? err.message : undefined);
@@ -334,14 +421,15 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleQuickStockPrice = async (productId: string, pricePerUnit: number, stock: number) => {
-    if (!db) return;
     try {
-      await updateDoc(doc(db, 'products', productId), {
-        pricePerUnit: Math.max(0, Number(pricePerUnit)),
-        stock: Math.max(0, Number(stock)),
-        inStock: Number(stock) > 0,
-        updatedAt: serverTimestamp(),
+      await apiRequest(`/api/products/${productId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          pricePerUnit: Math.max(0, Number(pricePerUnit)),
+          stock: Math.max(0, Number(stock)),
+        }),
       });
+      await refreshCatalog();
       toast.success('Inventory updated');
     } catch (err) {
       toast.error('Update failed', err instanceof Error ? err.message : undefined);
@@ -349,13 +437,13 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleOrderStatus = async (orderId: string, status: OrderStatus) => {
-    if (!functions) {
-      toast.warning('Cloud Functions not configured');
-      return;
-    }
     try {
-      const fn = httpsCallable(functions, 'updateOrderStatus');
-      await fn({ orderId, status });
+      await apiRequest(`/api/orders/${orderId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await refreshAdminData();
+      await refreshCatalog();
       toast.success('Order status updated', `Marked as ${status}.`);
     } catch (err) {
       toast.error('Status update failed', err instanceof Error ? err.message : undefined);
@@ -363,17 +451,19 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleReviewDecision = async (decision: 'approved' | 'rejected') => {
-    if (!functions || !reviewQuote) return;
+    if (!reviewQuote) return;
     setReviewing(true);
     try {
-      const fn = httpsCallable(functions, 'reviewQuotation');
-      await fn({
-        quoteId: reviewQuote.id,
-        status: decision,
-        quotedPrice: quotedPrice ? Number(quotedPrice) : null,
-        validUntil,
-        adminNotes,
+      await apiRequest(`/api/quotations/${reviewQuote.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: decision,
+          quotedPrice: quotedPrice ? Number(quotedPrice) : null,
+          validUntil,
+          adminNotes,
+        }),
       });
+      await refreshAdminData();
       toast.success(`Quotation ${decision}`, reviewQuote.quoteNumber);
       setReviewQuote(null);
     } catch (err) {
@@ -393,7 +483,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   const navItems: Array<{ id: AdminTab; label: string; icon: React.ElementType; badge?: number }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'products', label: 'Products CRUD', icon: Package, badge: products.length },
+    { id: 'products', label: 'Manage Products', icon: Package, badge: products.length },
     { id: 'inventory', label: 'Inventory & Prices', icon: Boxes, badge: lowStockCount || undefined },
     { id: 'orders', label: 'Orders', icon: ShoppingBag, badge: orders.length || undefined },
     { id: 'quotations', label: 'Quotations', icon: FileText, badge: pendingQuotes || undefined },
@@ -465,7 +555,11 @@ export const AdminDashboardPage: React.FC = () => {
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-steel-200 bg-white px-4 py-4 sm:px-8">
           <div>
             <h1 className="font-display text-2xl font-bold capitalize text-navy-900">
-              {tab === 'overview' ? 'Admin Dashboard Overview' : tab}
+              {tab === 'overview'
+                ? 'Admin Dashboard Overview'
+                : tab === 'products'
+                ? 'Manage Products'
+                : tab}
             </h1>
             <p className="text-xs text-steel-500">
               Exclusively managing Iron, Zinc &amp; Steel materials catalog, inventory, and orders.
@@ -585,81 +679,255 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {/* PRODUCTS CRUD */}
+          {/* MANAGE PRODUCTS */}
           {tab === 'products' && (
-            <div className="card-surface overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-steel-50 text-xs uppercase text-steel-500">
-                    <tr>
-                      <th className="px-5 py-3">Product</th>
-                      <th className="px-4 py-3">Category</th>
-                      <th className="px-4 py-3">Grade</th>
-                      <th className="px-4 py-3">Price</th>
-                      <th className="px-4 py-3">Stock</th>
-                      <th className="px-5 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-steel-100">
-                    {products.map((p) => (
-                      <tr key={p.id} className="hover:bg-steel-50/70">
-                        <td className="px-5 py-3">
-                          <div className="flex items-center gap-3">
-                            <img
-                              src={p.images[0] || `/images/cat-${p.category}.jpg`}
-                              alt=""
-                              className="h-10 w-12 rounded object-cover"
-                            />
-                            <div>
-                              <p className="font-semibold text-navy-900">{p.name}</p>
-                              <p className="text-xs text-steel-500">{p.subType}</p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <CategoryBadge category={p.category} />
-                        </td>
-                        <td className="px-4 py-3 text-xs font-medium">{p.grade}</td>
-                        <td className="px-4 py-3 font-semibold">
-                          {formatCurrency(p.pricePerUnit)}/{p.unit}
-                        </td>
-                        <td className="px-4 py-3 text-xs">
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-semibold ${
-                              p.stock > 50
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : p.stock > 0
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-red-100 text-red-800'
-                            }`}
-                          >
-                            {p.stock} {p.unit}
-                          </span>
-                        </td>
-                        <td className="px-5 py-3 text-right">
-                          <div className="inline-flex gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(p)}
-                              className="rounded-lg p-2 text-navy-800 hover:bg-steel-100"
-                              title="Edit"
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteProduct(p)}
-                              className="rounded-lg p-2 text-red-600 hover:bg-red-50"
-                              title="Delete"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        </td>
+            <div className="space-y-6">
+              {/* Product Summary KPI Cards */}
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+                {[
+                  { label: 'Total Products', value: productStats.total, cls: 'text-navy-900 bg-steel-100' },
+                  { label: 'Iron Products', value: productStats.ironCount, cls: 'text-slate-700 bg-slate-100' },
+                  { label: 'Zinc Products', value: productStats.zincCount, cls: 'text-sky-700 bg-sky-100' },
+                  { label: 'Steel Products', value: productStats.steelCount, cls: 'text-orange-700 bg-orange-100' },
+                  { label: 'Active Products', value: productStats.activeCount, cls: 'text-emerald-700 bg-emerald-100' },
+                  { label: 'Out of Stock', value: productStats.outOfStockCount, cls: 'text-red-700 bg-red-100' },
+                ].map((stat) => (
+                  <div key={stat.label} className="card-surface p-4">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-steel-500">
+                      {stat.label}
+                    </p>
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="font-display text-2xl font-bold text-navy-900">
+                        {stat.value}
+                      </span>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${stat.cls}`}>
+                        SKU
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Search, Filter & Sort Toolbar */}
+              <div className="card-surface flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="relative flex-1 sm:max-w-sm">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-steel-400" />
+                  <input
+                    type="search"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Search products, grades, subcategories..."
+                    className="input-field py-2 pl-9 text-xs"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={productCategoryFilter}
+                    onChange={(e) =>
+                      setProductCategoryFilter(e.target.value as 'all' | MaterialCategory)
+                    }
+                    className="input-field w-auto py-2 text-xs font-medium"
+                    aria-label="Filter by category"
+                  >
+                    <option value="all">All Categories</option>
+                    <option value="iron">Iron</option>
+                    <option value="zinc">Zinc</option>
+                    <option value="steel">Steel</option>
+                  </select>
+
+                  <select
+                    value={productSort}
+                    onChange={(e) => setProductSort(e.target.value as ProductSortOption)}
+                    className="input-field w-auto py-2 text-xs font-medium"
+                    aria-label="Sort products"
+                  >
+                    <option value="default">Sort: Default</option>
+                    <option value="price_asc">Price: Low to High</option>
+                    <option value="price_desc">Price: High to Low</option>
+                    <option value="stock_asc">Stock: Low to High</option>
+                    <option value="stock_desc">Stock: High to Low</option>
+                    <option value="name_asc">Name: A to Z</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={openCreateModal}
+                    className="btn-primary py-2 text-xs"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add New Product
+                  </button>
+                </div>
+              </div>
+
+              {/* Product Management Table */}
+              <div className="card-surface overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-steel-50 text-xs uppercase text-steel-500">
+                      <tr>
+                        <th className="px-5 py-3">Product Image</th>
+                        <th className="px-4 py-3">Product Name</th>
+                        <th className="px-4 py-3">Category</th>
+                        <th className="px-4 py-3">Price</th>
+                        <th className="px-4 py-3">Stock</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-5 py-3 text-right">Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-steel-100">
+                      {paginatedProducts.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-5 py-10 text-center text-sm text-steel-500">
+                            No products match your search or category filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        paginatedProducts.map((p) => {
+                          const isActive = p.active !== false && p.availabilityStatus !== 'discontinued';
+                          return (
+                            <tr key={p.id} className={`hover:bg-steel-50/70 ${!isActive ? 'opacity-65' : ''}`}>
+                              <td className="px-5 py-3">
+                                <img
+                                  src={p.images[0] || `/images/cat-${p.category}.jpg`}
+                                  alt={p.name}
+                                  className="h-12 w-16 rounded-lg border border-steel-200 object-cover"
+                                />
+                              </td>
+                              <td className="px-4 py-3">
+                                <p className="font-semibold text-navy-900">{p.name}</p>
+                                <p className="text-xs text-steel-500">
+                                  {p.subType} · {p.grade}
+                                </p>
+                              </td>
+                              <td className="px-4 py-3">
+                                <CategoryBadge category={p.category} />
+                              </td>
+                              <td className="px-4 py-3 font-semibold whitespace-nowrap">
+                                {formatCurrency(p.pricePerUnit)}/{p.unit}
+                              </td>
+                              <td className="px-4 py-3 text-xs whitespace-nowrap">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 font-semibold ${
+                                    p.stock > 50
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : p.stock > 0
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-red-100 text-red-800'
+                                  }`}
+                                >
+                                  {p.stock} {p.unit}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-xs whitespace-nowrap">
+                                <div className="flex flex-col gap-1 items-start">
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 font-semibold ${
+                                      isActive
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-steel-200 text-steel-700'
+                                    }`}
+                                  >
+                                    {isActive ? 'Active' : 'Inactive'}
+                                  </span>
+                                  {p.availabilityStatus && (
+                                    <span className="text-[10px] font-medium capitalize text-steel-500">
+                                      {p.availabilityStatus.replace(/_/g, ' ')}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-5 py-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <Link
+                                    to={`/products/${p.slug}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="rounded-lg p-2 text-sky-700 hover:bg-sky-50"
+                                    title="View on storefront"
+                                    aria-label={`View ${p.name}`}
+                                  >
+                                    <Eye className="h-4 w-4" />
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(p)}
+                                    className="rounded-lg p-2 text-navy-800 hover:bg-steel-100"
+                                    title="Edit product"
+                                    aria-label={`Edit ${p.name}`}
+                                  >
+                                    <Pencil className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleProductActive(p)}
+                                    className={`rounded-lg p-2 ${
+                                      isActive
+                                        ? 'text-amber-600 hover:bg-amber-50'
+                                        : 'text-emerald-600 hover:bg-emerald-50'
+                                    }`}
+                                    title={isActive ? 'Deactivate product' : 'Activate product'}
+                                    aria-label={isActive ? `Deactivate ${p.name}` : `Activate ${p.name}`}
+                                  >
+                                    <Power className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteProduct(p)}
+                                    className="rounded-lg p-2 text-red-600 hover:bg-red-50"
+                                    title="Delete product"
+                                    aria-label={`Delete ${p.name}`}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-steel-200 px-5 py-3 text-xs text-steel-600">
+                  <span>
+                    Showing{' '}
+                    <strong>
+                      {filteredProducts.length === 0 ? 0 : (safeProductPage - 1) * PRODUCTS_PER_PAGE + 1}
+                    </strong>
+                    –
+                    <strong>
+                      {Math.min(safeProductPage * PRODUCTS_PER_PAGE, filteredProducts.length)}
+                    </strong>{' '}
+                    of <strong>{filteredProducts.length}</strong> products
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeProductPage <= 1}
+                      onClick={() => setProductPage((prev) => Math.max(1, prev - 1))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-steel-200 px-2.5 py-1.5 font-semibold text-navy-900 transition hover:bg-steel-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                    </button>
+                    <span className="font-semibold text-navy-900">
+                      Page {safeProductPage} / {totalProductPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeProductPage >= totalProductPages}
+                      onClick={() =>
+                        setProductPage((prev) => Math.min(totalProductPages, prev + 1))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-steel-200 px-2.5 py-1.5 font-semibold text-navy-900 transition hover:bg-steel-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Next <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -907,7 +1175,7 @@ export const AdminDashboardPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="label-field">Category (Strictly 3 Allowed) *</label>
+                  <label className="label-field">Main Category (Strictly Iron / Zinc / Steel) *</label>
                   <select
                     className="input-field"
                     value={form.category}
@@ -915,20 +1183,26 @@ export const AdminDashboardPage: React.FC = () => {
                       setForm({ ...form, category: e.target.value as MaterialCategory })
                     }
                   >
-                    <option value="iron">Iron Materials</option>
-                    <option value="zinc">Zinc Materials</option>
-                    <option value="steel">Steel Materials</option>
+                    <option value="iron">Iron</option>
+                    <option value="zinc">Zinc</option>
+                    <option value="steel">Steel</option>
                   </select>
                 </div>
                 <div>
-                  <label className="label-field">Sub-Type *</label>
+                  <label className="label-field">Subcategory (select or type new) *</label>
                   <input
                     required
+                    list={`subcats-${form.category}`}
                     className="input-field"
                     value={form.subType}
                     onChange={(e) => setForm({ ...form, subType: e.target.value })}
                     placeholder="e.g. Steel Pipes"
                   />
+                  <datalist id={`subcats-${form.category}`}>
+                    {(subcategoriesByCategory[form.category] || []).map((sub) => (
+                      <option key={sub} value={sub} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="label-field">Material Grade *</label>
@@ -959,9 +1233,10 @@ export const AdminDashboardPage: React.FC = () => {
                     value={form.unit}
                     onChange={(e) => setForm({ ...form, unit: e.target.value as PriceUnit })}
                   >
-                    <option value="kg">per kg</option>
-                    <option value="ton">per ton</option>
-                    <option value="piece">per piece</option>
+                    <option value="kg">KG</option>
+                    <option value="ton">TON</option>
+                    <option value="piece">PIECE</option>
+                    <option value="meter">METER</option>
                   </select>
                 </div>
                 <div>
@@ -1001,10 +1276,25 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) => setForm({ ...form, weight: e.target.value })}
                   />
                 </div>
+                <div>
+                  <label className="label-field">Availability Status *</label>
+                  <select
+                    className="input-field"
+                    value={form.availabilityStatus}
+                    onChange={(e) =>
+                      setForm({ ...form, availabilityStatus: e.target.value as AvailabilityStatus })
+                    }
+                  >
+                    <option value="in_stock">In Stock</option>
+                    <option value="out_of_stock">Out of Stock</option>
+                    <option value="made_to_order">Made to Order</option>
+                    <option value="discontinued">Discontinued</option>
+                  </select>
+                </div>
               </div>
 
               <div>
-                <label className="label-field">Available Sizes (comma separated)</label>
+                <label className="label-field">Product Size (comma separated)</label>
                 <input
                   className="input-field"
                   value={form.availableSizes}
@@ -1045,42 +1335,90 @@ export const AdminDashboardPage: React.FC = () => {
                     Upload Image
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept="image/jpeg,image/png,image/webp,image/avif"
                       className="hidden"
                       onChange={handleImageUpload}
                     />
                   </label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {form.images.map((url, idx) => (
-                      <img
-                        key={url + idx}
-                        src={url}
-                        alt=""
-                        className="h-10 w-12 rounded border border-steel-200 object-cover"
-                      />
+                      <div key={url + idx} className="relative">
+                        <img
+                          src={url}
+                          alt=""
+                          className="h-12 w-14 rounded border border-steel-200 object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              images: prev.images.filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-[10px] text-white hover:bg-red-700"
+                          title="Remove image"
+                          aria-label="Remove image"
+                        >
+                          ×
+                        </button>
+                      </div>
                     ))}
                   </div>
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-sm text-navy-900">
-                <input
-                  type="checkbox"
-                  checked={form.featured}
-                  onChange={(e) => setForm({ ...form, featured: e.target.checked })}
-                  className="accent-alloy-orange"
-                />
-                Feature this material on the homepage
-              </label>
+              <div className="flex flex-wrap gap-5">
+                <label className="flex items-center gap-2 text-sm text-navy-900">
+                  <input
+                    type="checkbox"
+                    checked={form.active}
+                    onChange={(e) => setForm({ ...form, active: e.target.checked })}
+                    className="accent-alloy-orange"
+                  />
+                  Active (visible for customer shopping)
+                </label>
 
-              <div className="flex justify-end gap-3 pt-2">
-                <button type="button" onClick={() => setModalOpen(false)} className="btn-outline">
-                  Cancel
-                </button>
-                <button type="submit" disabled={savingProduct} className="btn-primary">
-                  {savingProduct ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                  {editingId ? 'Save Changes' : 'Create Product'}
-                </button>
+                <label className="flex items-center gap-2 text-sm text-navy-900">
+                  <input
+                    type="checkbox"
+                    checked={form.featured}
+                    onChange={(e) => setForm({ ...form, featured: e.target.checked })}
+                    className="accent-alloy-orange"
+                  />
+                  Featured material
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-steel-200 pt-4">
+                <div>
+                  {editingId && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const existing = products.find((p) => p.id === editingId);
+                        if (existing) {
+                          await handleDeleteProduct(existing);
+                          setModalOpen(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Delete Product
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <button type="button" onClick={() => setModalOpen(false)} className="btn-outline">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={savingProduct} className="btn-primary">
+                    {savingProduct ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                    {editingId ? 'Update Product' : 'Save Product'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

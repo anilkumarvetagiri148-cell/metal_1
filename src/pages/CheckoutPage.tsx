@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { collection, query, where, onSnapshot, addDoc, serverTimestamp } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import { MapPin, CreditCard, ShieldCheck, Loader2, ArrowLeft } from 'lucide-react';
-import { db, functions, isFirebaseConfigured } from '../lib/firebase';
-import { getLocalAddresses, saveLocalAddress, saveLocalOrder } from '../lib/localAuth';
+import { apiRequest } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useCart } from '../contexts/CartContext';
 import { useToast } from '../contexts/ToastContext';
@@ -12,7 +9,7 @@ import { formatCurrency } from '../config/site';
 import type { Address } from '../types';
 
 export const CheckoutPage: React.FC = () => {
-  const { firebaseUser, profile } = useAuth();
+  const { profile } = useAuth();
   const { items, subtotal, tax, shipping, total, clearCart } = useCart();
   const toast = useToast();
   const navigate = useNavigate();
@@ -36,23 +33,16 @@ export const CheckoutPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !db || !firebaseUser) {
-      if (profile) {
-        const list = getLocalAddresses(profile.uid);
+    if (!profile) return;
+    apiRequest<{ addresses: Address[] }>('/api/addresses')
+      .then((res) => {
+        const list = res.addresses || [];
         setSavedAddresses(list);
         const def = list.find((a) => a.isDefault) || list[0];
         if (def) setSelectedAddressId(def.id);
-      }
-      return;
-    }
-    const q = query(collection(db, 'addresses'), where('userId', '==', firebaseUser.uid));
-    return onSnapshot(q, (snap) => {
-      const list = snap.docs.map((d) => ({ ...(d.data() as Address), id: d.id }));
-      setSavedAddresses(list);
-      const def = list.find((a) => a.isDefault) || list[0];
-      if (def) setSelectedAddressId(def.id);
-    });
-  }, [firebaseUser, profile]);
+      })
+      .catch(() => {});
+  }, [profile]);
 
   useEffect(() => {
     if (profile) {
@@ -116,94 +106,35 @@ export const CheckoutPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      if (!isFirebaseConfigured || !functions || !db || !firebaseUser) {
-        if (selectedAddressId === 'new' && saveAddress) {
-          saveLocalAddress({
-            id: `local-addr-${Date.now()}`,
-            userId: profile.uid,
-            ...deliveryAddress,
-            isDefault: savedAddresses.length === 0,
-            createdAt: new Date().toISOString(),
-          });
-        }
-
-        const orderId = `local-ord-${Date.now()}`;
-        const orderNumber = `IPK-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
-        const nowIso = new Date().toISOString();
-        saveLocalOrder({
-          id: orderId,
-          orderNumber,
-          userId: profile.uid,
-          items: items.map((i) => ({
-            productId: i.productId,
-            name: i.name,
-            slug: i.slug,
-            category: i.category,
-            grade: i.grade,
-            unit: i.unit,
-            pricePerUnit: i.pricePerUnit,
-            quantity: i.quantity,
-            selectedSize: i.selectedSize,
-            image: i.image,
-            lineTotal: Math.round(i.pricePerUnit * i.quantity * 100) / 100,
-          })),
-          subtotal,
-          tax,
-          shipping,
-          total,
-          deliveryAddress,
-          contactPhone: contactPhone.trim(),
-          contactEmail: contactEmail.trim(),
-          paymentMethod,
-          notes: notes.trim(),
-          status: 'confirmed',
-          statusHistory: [
-            {
-              status: 'confirmed',
-              note: 'Order saved in local preview mode.',
-              timestamp: nowIso,
-            },
-          ],
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        });
-
-        clearCart();
-        toast.success('Order Confirmed!', `Order #${orderNumber} saved.`);
-        navigate(`/orders/${orderId}`, { replace: true });
-        return;
-      }
-
       if (selectedAddressId === 'new' && saveAddress) {
-        await addDoc(collection(db, 'addresses'), {
-          userId: firebaseUser.uid,
-          ...deliveryAddress,
-          isDefault: savedAddresses.length === 0,
-          createdAt: serverTimestamp(),
-        });
+        await apiRequest('/api/addresses', {
+          method: 'POST',
+          body: JSON.stringify(deliveryAddress),
+        }).catch(() => {});
       }
 
-      const createOrder = httpsCallable<
-        Record<string, unknown>,
-        { orderId: string; orderNumber: string; total: number }
-      >(functions, 'createOrderFromCart');
-
-      const res = await createOrder({
-        items: items.map((i) => ({
-          productId: i.productId,
-          quantity: i.quantity,
-          selectedSize: i.selectedSize,
-        })),
-        deliveryAddress,
-        contactPhone: contactPhone.trim(),
-        contactEmail: contactEmail.trim(),
-        paymentMethod,
-        notes: notes.trim(),
-      });
+      const res = await apiRequest<{ orderId: string; orderNumber: string; total: number }>(
+        '/api/orders',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: items.map((i) => ({
+              productId: i.productId,
+              quantity: i.quantity,
+              selectedSize: i.selectedSize,
+            })),
+            deliveryAddress,
+            contactPhone: contactPhone.trim(),
+            contactEmail: contactEmail.trim(),
+            paymentMethod,
+            notes: notes.trim(),
+          }),
+        }
+      );
 
       clearCart();
-      toast.success('Order Confirmed!', `Order #${res.data.orderNumber} placed successfully.`);
-      navigate(`/orders/${res.data.orderId}`, { replace: true });
+      toast.success('Order Confirmed!', `Order #${res.orderNumber} placed successfully.`);
+      navigate(`/orders/${res.orderId}`, { replace: true });
     } catch (err) {
       toast.error(
         'Order placement failed',

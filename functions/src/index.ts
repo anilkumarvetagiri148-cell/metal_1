@@ -372,8 +372,14 @@ export const createOrderFromCart = onCall(async (request) => {
       }
 
       const p = productSnap.data()!;
+      if (p.active === false || p.availabilityStatus === 'discontinued') {
+        throw new HttpsError(
+          'failed-precondition',
+          `${p.name} is currently unavailable for purchase.`
+        );
+      }
       const currentStock = Number(p.stock ?? 0);
-      if (currentStock < qty) {
+      if (p.inStock === false || currentStock < qty) {
         throw new HttpsError(
           'failed-precondition',
           `Insufficient stock for ${p.name}. Available: ${currentStock} ${p.unit}.`

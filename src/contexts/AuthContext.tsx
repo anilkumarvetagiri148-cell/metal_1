@@ -1,57 +1,26 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signOut,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  reauthenticateWithCredential,
-  updatePassword,
-  EmailAuthProvider,
-  updateProfile,
-  type User,
-} from 'firebase/auth';
-import { doc, onSnapshot, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import {
-  auth,
-  db,
-  isFirebaseConfigured,
-  requireFirebaseAuth,
-  requireFirestore,
-  requireFunctions,
-} from '../lib/firebase';
-import {
-  getLocalSessionProfile,
-  localChangePassword,
-  localLoginByEmail,
-  localLoginByPhone,
-  localLogout,
-  localRegister,
-  localToggleWishlist,
-  localUpdateFullName,
-} from '../lib/localAuth';
+import { apiRequest, getAuthToken, setAuthToken } from '../lib/api';
 import type { UserProfile } from '../types';
 
 interface AuthContextValue {
-  firebaseUser: User | null;
+  firebaseUser: UserProfile | null;
   profile: UserProfile | null;
   isSignedIn: boolean;
   isAdmin: boolean;
   loading: boolean;
   isConfigured: boolean;
-  authMode: 'firebase' | 'local';
+  authMode: 'api';
   wishlist: string[];
-  loginWithEmail: (email: string, password: string) => Promise<User | null>;
-  loginWithPhone: (phoneE164: string, password: string) => Promise<User | null>;
+  loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
+  loginWithPhone: (phoneE164: string, password: string) => Promise<UserProfile>;
+  adminLogin: (email: string, password: string) => Promise<UserProfile>;
   registerWithEmailAndPhone: (
     fullName: string,
     phoneE164: string,
     email: string,
     password: string
   ) => Promise<void>;
-  updateLocalProfileName: (fullName: string) => void;
+  updateLocalProfileName: (fullName: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshVerificationStatus: () => Promise<{ phoneVerified: boolean; emailVerified: boolean }>;
@@ -60,18 +29,15 @@ interface AuthContextValue {
   logout: () => Promise<void>;
 }
 
-const LOCAL_WISHLIST_KEY = 'ironpeak_guest_wishlist';
-
+const GUEST_WISHLIST_KEY = 'skht_guest_wishlist';
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [guestWishlist, setGuestWishlist] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem(LOCAL_WISHLIST_KEY);
+      const raw = localStorage.getItem(GUEST_WISHLIST_KEY);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
@@ -79,221 +45,117 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth || !db) {
-      // Local browser preview mode when Firebase .env keys are not yet configured
-      const restored = getLocalSessionProfile();
-      setProfile(restored);
+    const token = getAuthToken();
+    if (!token) {
       setLoading(false);
       return;
     }
 
-    let unsubscribeProfile: (() => void) | null = null;
-
-    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
-      if (unsubscribeProfile) {
-        unsubscribeProfile();
-        unsubscribeProfile = null;
-      }
-
-      setFirebaseUser(user);
-
-      if (!user) {
+    apiRequest<{ user: UserProfile }>('/api/auth/me')
+      .then((res) => {
+        setProfile(res.user);
+      })
+      .catch(() => {
+        setAuthToken(null);
         setProfile(null);
-        setIsAdmin(false);
+      })
+      .finally(() => {
         setLoading(false);
-        return;
-      }
-
-      try {
-        const token = await user.getIdTokenResult();
-        setIsAdmin(token.claims.admin === true);
-      } catch {
-        setIsAdmin(false);
-      }
-
-      const userRef = doc(db!, 'users', user.uid);
-      unsubscribeProfile = onSnapshot(
-        userRef,
-        (snap) => {
-          if (snap.exists()) {
-            setProfile(snap.data() as UserProfile);
-          } else {
-            setProfile({
-              uid: user.uid,
-              fullName: user.displayName || user.email?.split('@')[0] || 'Customer',
-              email: user.email || '',
-              phoneNumber: user.phoneNumber || '',
-              role: 'customer',
-              phoneVerified: Boolean(user.phoneNumber),
-              emailVerified: Boolean(user.emailVerified),
-              wishlist: [],
-            });
-          }
-          setLoading(false);
-        },
-        () => {
-          setLoading(false);
-        }
-      );
-    });
-
-    return () => {
-      unsubscribeAuth();
-      if (unsubscribeProfile) unsubscribeProfile();
-    };
+      });
   }, []);
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
-    if (!isFirebaseConfigured) {
-      const userProfile = await localLoginByEmail(email, password);
-      setProfile(userProfile);
-      setIsAdmin(false);
-      return null;
-    }
-    const firebaseAuth = requireFirebaseAuth();
-    const cred = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
-    const token = await cred.user.getIdTokenResult(true);
-    setIsAdmin(token.claims.admin === true);
-    return cred.user;
+    const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+    setAuthToken(res.token);
+    setProfile(res.user);
+    return res.user;
   }, []);
 
   const loginWithPhone = useCallback(async (phoneE164: string, password: string) => {
-    if (!isFirebaseConfigured) {
-      const userProfile = await localLoginByPhone(phoneE164, password);
-      setProfile(userProfile);
-      setIsAdmin(false);
-      return null;
-    }
-    const fns = requireFunctions();
-    const firebaseAuth = requireFirebaseAuth();
-    const resolveEmail = httpsCallable<{ phoneNumber: string }, { email: string }>(
-      fns,
-      'resolveEmailByPhone'
-    );
-    const res = await resolveEmail({ phoneNumber: phoneE164 });
-    const email = res.data.email;
-    const cred = await signInWithEmailAndPassword(firebaseAuth, email, password);
-    const token = await cred.user.getIdTokenResult(true);
-    setIsAdmin(token.claims.admin === true);
-    return cred.user;
+    const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ phoneNumber: phoneE164.trim(), password }),
+    });
+    setAuthToken(res.token);
+    setProfile(res.user);
+    return res.user;
+  }, []);
+
+  const adminLogin = useCallback(async (email: string, password: string) => {
+    const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/admin-login', {
+      method: 'POST',
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+    setAuthToken(res.token);
+    setProfile(res.user);
+    return res.user;
   }, []);
 
   const registerWithEmailAndPhone = useCallback(
     async (fullName: string, phoneE164: string, email: string, password: string) => {
-      if (!isFirebaseConfigured) {
-        const userProfile = await localRegister(fullName, phoneE164, email, password);
-        setProfile(userProfile);
-        setIsAdmin(false);
-        return;
-      }
-
-      const firebaseAuth = requireFirebaseAuth();
-      const fns = requireFunctions();
-      const cred = await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password);
-      await updateProfile(cred.user, { displayName: fullName.trim() });
-
-      try {
-        await sendEmailVerification(cred.user, {
-          url: `${window.location.origin}/reset-password`,
-        });
-      } catch (err) {
-        console.warn('Email verification send skipped:', err);
-      }
-
-      try {
-        const completeProfile = httpsCallable(fns, 'completeUserProfile');
-        await completeProfile({ fullName: fullName.trim(), phoneNumber: phoneE164 });
-      } catch (err) {
-        console.warn('completeUserProfile Cloud Function call skipped:', err);
-      }
+      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: fullName.trim(),
+          phoneNumber: phoneE164.trim(),
+          email: email.trim(),
+          password,
+        }),
+      });
+      setAuthToken(res.token);
+      setProfile(res.user);
     },
     []
   );
 
-  const updateLocalProfileName = useCallback(
-    (fullName: string) => {
-      if (!isFirebaseConfigured && profile) {
-        const next = localUpdateFullName(profile.uid, fullName);
-        if (next) setProfile(next);
-      }
-    },
-    [profile]
-  );
+  const updateLocalProfileName = useCallback(async (fullName: string) => {
+    const res = await apiRequest<{ user: UserProfile }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ fullName: fullName.trim() }),
+    });
+    setProfile(res.user);
+  }, []);
 
-  const sendPasswordReset = useCallback(async (email: string) => {
-    if (!isFirebaseConfigured) {
-      throw new Error(
-        'Email password reset links require Firebase Authentication keys in .env.'
-      );
-    }
-    const firebaseAuth = requireFirebaseAuth();
-    const actionUrl = `${window.location.origin}/login`;
-    await sendPasswordResetEmail(firebaseAuth, email.trim(), { url: actionUrl });
+  const sendPasswordReset = useCallback(async (_email: string) => {
+    throw new Error('Password reset by email is not enabled on this server. Contact the admin desk.');
   }, []);
 
   const resendVerificationEmail = useCallback(async () => {
-    if (!isFirebaseConfigured) {
-      throw new Error('Verification emails require Firebase Authentication keys in .env.');
-    }
-    const firebaseAuth = requireFirebaseAuth();
-    const current = firebaseAuth.currentUser;
-    if (!current) throw new Error('You must be signed in to verify your email.');
-    await sendEmailVerification(current, { url: `${window.location.origin}/verify` });
+    throw new Error('Email verification links are not required on this server.');
   }, []);
 
   const refreshVerificationStatus = useCallback(async () => {
-    if (!isFirebaseConfigured) {
-      return { phoneVerified: false, emailVerified: false };
-    }
-    const firebaseAuth = requireFirebaseAuth();
-    const fns = requireFunctions();
-    const current = firebaseAuth.currentUser;
-    if (!current) return { phoneVerified: false, emailVerified: false };
-    await current.reload();
-    const syncFn = httpsCallable<unknown, { phoneVerified: boolean; emailVerified: boolean }>(
-      fns,
-      'syncVerificationStatus'
-    );
-    const res = await syncFn({});
-    return res.data;
-  }, []);
+    return {
+      phoneVerified: Boolean(profile?.phoneVerified),
+      emailVerified: Boolean(profile?.emailVerified),
+    };
+  }, [profile]);
 
-  const changePassword = useCallback(
-    async (currentPassword: string, newPassword: string) => {
-      if (!isFirebaseConfigured) {
-        if (!profile) throw new Error('Not signed in.');
-        await localChangePassword(profile.uid, currentPassword, newPassword);
-        return;
-      }
-      const firebaseAuth = requireFirebaseAuth();
-      const current = firebaseAuth.currentUser;
-      if (!current || !current.email) throw new Error('Not signed in with email credentials.');
-      const cred = EmailAuthProvider.credential(current.email, currentPassword);
-      await reauthenticateWithCredential(current, cred);
-      await updatePassword(current, newPassword);
-    },
-    [profile]
-  );
+  const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    await apiRequest('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  }, []);
 
   const toggleWishlist = useCallback(
     async (productId: string) => {
-      if (firebaseUser && isFirebaseConfigured) {
-        const firestore = requireFirestore();
-        const userRef = doc(firestore, 'users', firebaseUser.uid);
-        const exists = profile?.wishlist?.includes(productId);
-        await updateDoc(userRef, {
-          wishlist: exists ? arrayRemove(productId) : arrayUnion(productId),
+      if (profile) {
+        const res = await apiRequest<{ user: UserProfile }>('/api/auth/wishlist', {
+          method: 'POST',
+          body: JSON.stringify({ productId }),
         });
-      } else if (profile && !isFirebaseConfigured) {
-        const updated = localToggleWishlist(profile.uid, productId);
-        if (updated) setProfile(updated);
+        setProfile(res.user);
       } else {
         setGuestWishlist((prev) => {
           const next = prev.includes(productId)
             ? prev.filter((id) => id !== productId)
             : [...prev, productId];
           try {
-            localStorage.setItem(LOCAL_WISHLIST_KEY, JSON.stringify(next));
+            localStorage.setItem(GUEST_WISHLIST_KEY, JSON.stringify(next));
           } catch {
             // ignore storage errors
           }
@@ -301,35 +163,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       }
     },
-    [firebaseUser, profile]
+    [profile]
   );
 
   const logout = useCallback(async () => {
-    if (isFirebaseConfigured && auth) {
-      await signOut(auth);
-    } else {
-      localLogout();
-    }
+    setAuthToken(null);
     setProfile(null);
-    setIsAdmin(false);
   }, []);
 
-  const isSignedIn = Boolean(firebaseUser || profile);
+  const isSignedIn = Boolean(profile);
+  const isAdmin = profile?.role === 'admin';
   const wishlist = isSignedIn ? profile?.wishlist ?? [] : guestWishlist;
 
   return (
     <AuthContext.Provider
       value={{
-        firebaseUser,
+        firebaseUser: profile,
         profile,
         isSignedIn,
         isAdmin,
         loading,
-        isConfigured: isFirebaseConfigured,
-        authMode: isFirebaseConfigured ? 'firebase' : 'local',
+        isConfigured: true,
+        authMode: 'api',
         wishlist,
         loginWithEmail,
         loginWithPhone,
+        adminLogin,
         registerWithEmailAndPhone,
         updateLocalProfileName,
         sendPasswordReset,

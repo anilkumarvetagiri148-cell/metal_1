@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ShieldCheck, Lock, Mail, Loader2, AlertTriangle } from 'lucide-react';
+import { ShieldCheck, Lock, Mail, Loader2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { Logo } from '../components/Logo';
 
 export const AdminLoginPage: React.FC = () => {
-  const { loginWithEmail, logout, isConfigured } = useAuth();
+  const { adminLogin } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
 
@@ -18,36 +18,14 @@ export const AdminLoginPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-
-    if (!isConfigured) {
-      setErrorMsg(
-        'Firebase is not configured. Add your project keys to .env and configure an admin user custom claim.'
-      );
-      return;
-    }
-
     setSubmitting(true);
     try {
-      const user = await loginWithEmail(email, password);
-      if (!user) {
-        setErrorMsg('Administrator login requires Firebase Authentication configured in .env.');
-        return;
-      }
-      const token = await user.getIdTokenResult(true);
-      if (token.claims.admin !== true) {
-        await logout();
-        setErrorMsg(
-          'Access denied. This account does not have administrator privileges.'
-        );
-        return;
-      }
+      await adminLogin(email, password);
       toast.success('Administrator authenticated');
       navigate('/admin', { replace: true });
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message.replace('Firebase: ', '')
-          : 'Invalid administrator credentials.'
+        err instanceof Error ? err.message : 'Invalid administrator credentials.'
       );
     } finally {
       setSubmitting(false);
@@ -68,15 +46,8 @@ export const AdminLoginPage: React.FC = () => {
 
         <h1 className="mt-4 text-center font-display text-2xl font-bold">Administrator Sign In</h1>
         <p className="mt-1 text-center text-xs text-steel-400">
-          Authorized personnel only. Verified via Firebase custom role claims.
+          Authorized personnel only. Verified on the backend server.
         </p>
-
-        {!isConfigured && (
-          <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <span>Configure Firebase keys in .env to enable live admin authentication.</span>
-          </div>
-        )}
 
         {errorMsg && (
           <div className="mt-4 rounded-lg border border-red-400/40 bg-red-500/15 px-3.5 py-2.5 text-xs text-red-200">
@@ -96,7 +67,7 @@ export const AdminLoginPage: React.FC = () => {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@ironpeakmetals.com"
+                placeholder="guruswamysunnapu99@gmail.com"
                 className="w-full rounded-lg border border-white/15 bg-navy-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-steel-500 focus:border-alloy-orange focus:outline-none"
               />
             </div>

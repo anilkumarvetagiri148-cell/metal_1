@@ -1,11 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import { CheckCircle2, Package, Truck, MapPin, Loader2, ArrowLeft, XCircle } from 'lucide-react';
-import { db, functions, isFirebaseConfigured } from '../lib/firebase';
-import { cancelLocalOrder, getLocalOrderById } from '../lib/localAuth';
-import { useAuth } from '../contexts/AuthContext';
+import { apiRequest } from '../lib/api';
 import { useToast } from '../contexts/ToastContext';
 import { formatCurrency, formatTimestamp } from '../config/site';
 import { OrderStatusBadge } from '../components/StatusBadge';
@@ -15,7 +11,6 @@ const FLOW_STEPS: OrderStatus[] = ['confirmed', 'processing', 'shipped', 'delive
 
 export const OrderConfirmationPage: React.FC = () => {
   const { orderId } = useParams<{ orderId: string }>();
-  const { profile } = useAuth();
   const toast = useToast();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
@@ -28,16 +23,11 @@ export const OrderConfirmationPage: React.FC = () => {
     }
     setCancelling(true);
     try {
-      if (!isFirebaseConfigured || !functions) {
-        if (profile) {
-          const updated = cancelLocalOrder(order.id, profile.uid);
-          if (updated) setOrder(updated);
-        }
-        toast.success('Order cancelled');
-        return;
-      }
-      const fn = httpsCallable(functions, 'cancelMyOrder');
-      await fn({ orderId: order.id, reason: 'Cancelled by customer from order tracking page.' });
+      const res = await apiRequest<{ order: Order }>(`/api/orders/${order.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Cancelled by customer from order tracking page.' }),
+      });
+      setOrder(res.order);
       toast.success('Order cancelled', 'Inventory has been released.');
     } catch (err) {
       toast.error('Cancellation failed', err instanceof Error ? err.message : undefined);
@@ -51,19 +41,10 @@ export const OrderConfirmationPage: React.FC = () => {
       setLoading(false);
       return;
     }
-    if (!isFirebaseConfigured || !db) {
-      setOrder(getLocalOrderById(orderId));
-      setLoading(false);
-      return;
-    }
-    return onSnapshot(
-      doc(db, 'orders', orderId),
-      (snap) => {
-        if (snap.exists()) setOrder({ ...(snap.data() as Order), id: snap.id });
-        setLoading(false);
-      },
-      () => setLoading(false)
-    );
+    apiRequest<{ order: Order }>(`/api/orders/${orderId}`)
+      .then((res) => setOrder(res.order))
+      .catch(() => setOrder(null))
+      .finally(() => setLoading(false));
   }, [orderId]);
 
   if (loading) {

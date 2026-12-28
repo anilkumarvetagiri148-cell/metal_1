@@ -1,18 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  collection,
-  query,
-  where,
-  orderBy,
-  onSnapshot,
-  addDoc,
-  deleteDoc,
-  doc,
-  updateDoc,
-  serverTimestamp,
-} from 'firebase/firestore';
-import {
   User,
   Package,
   MapPin,
@@ -28,14 +16,7 @@ import {
   Loader2,
   ShieldCheck,
 } from 'lucide-react';
-import { db, isFirebaseConfigured } from '../lib/firebase';
-import {
-  deleteLocalAddress,
-  getLocalAddresses,
-  getLocalOrders,
-  getLocalQuotes,
-  saveLocalAddress,
-} from '../lib/localAuth';
+import { apiRequest } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useCart } from '../contexts/CartContext';
 import { useCatalog } from '../contexts/CatalogContext';
@@ -98,47 +79,17 @@ export const UserDashboardPage: React.FC = () => {
   }, [profile]);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !db || !firebaseUser) {
-      if (profile) {
-        setOrders(getLocalOrders(profile.uid));
-        setQuotes(getLocalQuotes(profile.uid));
-        setAddresses(getLocalAddresses(profile.uid));
-      }
-      return;
-    }
-
-    const uOrders = onSnapshot(
-      query(
-        collection(db, 'orders'),
-        where('userId', '==', firebaseUser.uid),
-        orderBy('createdAt', 'desc')
-      ),
-      (snap) => setOrders(snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id }))),
-      () => {}
-    );
-
-    const uQuotes = onSnapshot(
-      query(
-        collection(db, 'quotations'),
-        where('userId', '==', firebaseUser.uid),
-        orderBy('createdAt', 'desc')
-      ),
-      (snap) => setQuotes(snap.docs.map((d) => ({ ...(d.data() as Quotation), id: d.id }))),
-      () => {}
-    );
-
-    const uAddrs = onSnapshot(
-      query(collection(db, 'addresses'), where('userId', '==', firebaseUser.uid)),
-      (snap) => setAddresses(snap.docs.map((d) => ({ ...(d.data() as Address), id: d.id }))),
-      () => {}
-    );
-
-    return () => {
-      uOrders();
-      uQuotes();
-      uAddrs();
-    };
-  }, [firebaseUser, profile?.uid]);
+    if (!profile) return;
+    apiRequest<{ orders: Order[] }>('/api/orders')
+      .then((res) => setOrders(res.orders || []))
+      .catch(() => {});
+    apiRequest<{ quotations: Quotation[] }>('/api/quotations')
+      .then((res) => setQuotes(res.quotations || []))
+      .catch(() => {});
+    apiRequest<{ addresses: Address[] }>('/api/addresses')
+      .then((res) => setAddresses(res.addresses || []))
+      .catch(() => {});
+  }, [profile?.uid]);
 
   const phoneVerified = Boolean(firebaseUser?.phoneNumber || profile?.phoneVerified);
   const emailVerified = Boolean(firebaseUser?.emailVerified || profile?.emailVerified);
@@ -147,17 +98,9 @@ export const UserDashboardPage: React.FC = () => {
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editName.trim().length < 2) return;
-    if (!isFirebaseConfigured || !db || !firebaseUser) {
-      updateLocalProfileName(editName.trim());
-      toast.success('Profile updated');
-      return;
-    }
     setSavingName(true);
     try {
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        fullName: editName.trim(),
-        updatedAt: serverTimestamp(),
-      });
+      await updateLocalProfileName(editName.trim());
       toast.success('Profile updated');
     } catch (err) {
       toast.error('Update failed', err instanceof Error ? err.message : undefined);
@@ -170,31 +113,20 @@ export const UserDashboardPage: React.FC = () => {
     e.preventDefault();
     if (!profile) return;
     try {
-      const payload = {
-        userId: firebaseUser?.uid || profile.uid,
-        label: addrLabel.trim() || 'Primary',
-        recipientName: addrRecipient.trim(),
-        phone: addrPhone.trim(),
-        street: addrStreet.trim(),
-        city: addrCity.trim(),
-        state: addrState.trim(),
-        postalCode: addrZip.trim(),
-        country: 'India',
-        isDefault: addresses.length === 0,
-      };
-      if (!isFirebaseConfigured || !db || !firebaseUser) {
-        const saved = saveLocalAddress({
-          id: `local-addr-${Date.now()}`,
-          ...payload,
-          createdAt: new Date().toISOString(),
-        });
-        setAddresses((prev) => [...prev, saved]);
-      } else {
-        await addDoc(collection(db, 'addresses'), {
-          ...payload,
-          createdAt: serverTimestamp(),
-        });
-      }
+      const res = await apiRequest<{ address: Address }>('/api/addresses', {
+        method: 'POST',
+        body: JSON.stringify({
+          label: addrLabel.trim() || 'Primary',
+          recipientName: addrRecipient.trim(),
+          phone: addrPhone.trim(),
+          street: addrStreet.trim(),
+          city: addrCity.trim(),
+          state: addrState.trim(),
+          postalCode: addrZip.trim(),
+          country: 'India',
+        }),
+      });
+      setAddresses((prev) => [...prev, res.address]);
       setShowAddrForm(false);
       setAddrStreet('');
       setAddrCity('');
@@ -207,14 +139,13 @@ export const UserDashboardPage: React.FC = () => {
   };
 
   const handleDeleteAddress = async (id: string) => {
-    if (!isFirebaseConfigured || !db) {
-      deleteLocalAddress(id);
+    try {
+      await apiRequest(`/api/addresses/${id}`, { method: 'DELETE' });
       setAddresses((prev) => prev.filter((a) => a.id !== id));
       toast.info('Address deleted');
-      return;
+    } catch (err) {
+      toast.error('Delete failed', err instanceof Error ? err.message : undefined);
     }
-    await deleteDoc(doc(db, 'addresses', id));
-    toast.info('Address deleted');
   };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
@@ -380,9 +311,9 @@ export const UserDashboardPage: React.FC = () => {
                     )}
                   </div>
                   <p className="mt-2 font-display text-lg font-bold text-navy-900">
-                    {emailVerified ? 'Verified' : isFirebaseConfigured ? 'Action Required' : 'Local Preview'}
+                    {emailVerified ? 'Verified' : 'Standard Account'}
                   </p>
-                  {!emailVerified && isFirebaseConfigured && (
+                  {false && !emailVerified && (
                     <div className="mt-2 flex flex-wrap gap-2">
                       <button
                         type="button"

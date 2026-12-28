@@ -32,7 +32,7 @@ export const Logo: React.FC<LogoProps> = ({ variant = 'light', compact = false }
       {!compact && (
         <span className="flex flex-col leading-none">
           <span className={`font-display text-lg font-bold tracking-tight ${titleColor}`}>
-            IRONPEAK <span className="text-alloy-orange">METALS</span>
+            SKHT <span className="text-alloy-orange">works</span>
           </span>
           <span className={`mt-0.5 text-[10px] font-medium uppercase tracking-[0.18em] ${subColor}`}>
             Iron · Zinc · Steel

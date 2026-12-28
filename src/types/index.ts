@@ -1,6 +1,8 @@
 export type MaterialCategory = 'iron' | 'zinc' | 'steel';
 
-export type PriceUnit = 'kg' | 'ton' | 'piece';
+export type PriceUnit = 'kg' | 'ton' | 'piece' | 'meter';
+
+export type AvailabilityStatus = 'in_stock' | 'out_of_stock' | 'made_to_order' | 'discontinued';
 
 export interface CategoryInfo {
   id: MaterialCategory;
@@ -28,6 +30,8 @@ export interface Product {
   unit: PriceUnit;
   stock: number;
   inStock: boolean;
+  active?: boolean;
+  availabilityStatus?: AvailabilityStatus;
   featured: boolean;
   images: string[];
   specifications: Record<string, string>;

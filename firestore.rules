@@ -16,13 +16,26 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/admin/$(request.auth.uid));
     }
 
-    // Categories: strictly public read for Iron, Zinc, Steel; admin write only
+    // Categories: strictly public read for Iron, Zinc, Steel; admin create/update only (cannot delete core 3 or create others)
     match /categories/{categoryId} {
       allow read: if true;
-      allow create, update, delete: if isAdmin() && categoryId in ['iron', 'zinc', 'steel'];
+      allow create, update: if isAdmin() && categoryId in ['iron', 'zinc', 'steel'];
+      allow delete: if false;
     }
 
-    // Products: public catalog read; admin write only
+    // Design models gallery: public read; admin write only
+    match /models/{modelId} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && request.resource.data.category in ['iron', 'zinc', 'steel']
+        && request.resource.data.label is string
+        && request.resource.data.label.size() >= 1
+        && request.resource.data.imageUrl is string
+        && request.resource.data.imageUrl.size() >= 5;
+      allow delete: if isAdmin();
+    }
+
+    // Products: public catalog read; admin write only (strictly Iron, Zinc, Steel)
     match /products/{productId} {
       allow read: if true;
       allow create, update: if isAdmin()
@@ -32,7 +45,11 @@ service cloud.firestore {
         && request.resource.data.stock is number
         && request.resource.data.stock >= 0
         && request.resource.data.name is string
-        && request.resource.data.name.size() >= 2;
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.unit in ['kg', 'ton', 'piece', 'meter']
+        && (!('active' in request.resource.data) || request.resource.data.active is bool)
+        && (!('availabilityStatus' in request.resource.data)
+          || request.resource.data.availabilityStatus in ['in_stock', 'out_of_stock', 'made_to_order', 'discontinued']);
       allow delete: if isAdmin();
     }
 

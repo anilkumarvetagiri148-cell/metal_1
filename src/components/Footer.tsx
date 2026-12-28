@@ -117,15 +117,31 @@ export const Footer: React.FC = () => {
                 </a>
               </li>
             </ul>
-            <a
-              href={buildWhatsAppUrl()}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
-            >
-              <MessageCircle className="h-4 w-4" />
-              Chat on WhatsApp
-            </a>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <a
+                href={`mailto:${siteConfig.email}`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-alloy-orange px-3 py-2 text-xs font-semibold text-white transition hover:bg-orange-500"
+              >
+                <Mail className="h-3.5 w-3.5" />
+                Email Us
+              </a>
+              <a
+                href={`tel:${siteConfig.phone.replace(/\s+/g, '')}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-navy-900 px-3 py-2 text-xs font-semibold text-white transition hover:border-alloy-orange"
+              >
+                <Phone className="h-3.5 w-3.5" />
+                Call Sales Desk
+              </a>
+              <a
+                href={buildWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                WhatsApp Enquiry
+              </a>
+            </div>
           </div>
         </div>
 

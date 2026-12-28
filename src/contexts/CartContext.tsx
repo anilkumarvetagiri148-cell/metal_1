@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../lib/firebase';
+import { apiRequest } from '../lib/api';
 import { siteConfig } from '../config/site';
 import { useAuth } from './AuthContext';
 import type { CartItem, Product } from '../types';
@@ -16,6 +15,7 @@ interface CartContextValue {
   total: number;
   loading: boolean;
   addItem: (product: Product, quantity?: number, selectedSize?: string) => void;
+  addItems: (entries: Array<{ product: Product; quantity?: number; selectedSize?: string }>) => void;
   updateQuantity: (productId: string, selectedSize: string, quantity: number) => void;
   removeItem: (productId: string, selectedSize: string) => void;
   clearCart: () => void;
@@ -41,59 +41,56 @@ function saveLocalCart(items: CartItem[]) {
 }
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser } = useAuth();
+  const { isSignedIn } = useAuth();
   const [items, setItems] = useState<CartItem[]>(loadLocalCart);
   const [loading, setLoading] = useState(false);
 
-  // Sync with Cloud Firestore `cart/{uid}` when authenticated
   useEffect(() => {
-    if (!isFirebaseConfigured || !db || !firebaseUser) {
-      return;
-    }
-
+    if (!isSignedIn) return;
     setLoading(true);
-    const cartRef = doc(db, 'cart', firebaseUser.uid);
-
-    const unsubscribe = onSnapshot(
-      cartRef,
-      (snap) => {
-        if (snap.exists()) {
-          const remoteItems = (snap.data().items ?? []) as CartItem[];
-          setItems(remoteItems);
-          saveLocalCart(remoteItems);
+    apiRequest<{ items: CartItem[] }>('/api/cart')
+      .then((res) => {
+        if (Array.isArray(res.items) && res.items.length > 0) {
+          setItems(res.items);
+          saveLocalCart(res.items);
         } else {
-          // Migrate any guest cart items into Firestore once
           const local = loadLocalCart();
           if (local.length > 0) {
-            setDoc(cartRef, { items: local, updatedAt: serverTimestamp() }).catch(() => {});
+            apiRequest('/api/cart', {
+              method: 'PUT',
+              body: JSON.stringify({ items: local }),
+            }).catch(() => {});
           }
         }
-        setLoading(false);
-      },
-      () => {
-        setLoading(false);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser]);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [isSignedIn]);
 
   const persist = useCallback(
     (next: CartItem[]) => {
       setItems(next);
       saveLocalCart(next);
-      if (isFirebaseConfigured && db && firebaseUser) {
-        setDoc(doc(db, 'cart', firebaseUser.uid), {
-          items: next,
-          updatedAt: serverTimestamp(),
+      if (isSignedIn) {
+        apiRequest('/api/cart', {
+          method: 'PUT',
+          body: JSON.stringify({ items: next }),
         }).catch(() => {});
       }
     },
-    [firebaseUser]
+    [isSignedIn]
   );
 
   const addItem = useCallback(
     (product: Product, quantity = 1, selectedSize?: string) => {
+      if (
+        product.active === false ||
+        product.availabilityStatus === 'discontinued' ||
+        !product.inStock ||
+        product.stock <= 0
+      ) {
+        return;
+      }
       const size = selectedSize || product.availableSizes[0] || 'Standard';
       const qtyToAdd = Math.max(1, quantity);
       const next = [...items];
@@ -120,6 +117,50 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           maxStock: product.stock,
         });
       }
+      persist(next);
+    },
+    [items, persist]
+  );
+
+  const addItems = useCallback(
+    (entries: Array<{ product: Product; quantity?: number; selectedSize?: string }>) => {
+      if (entries.length === 0) return;
+      const next = [...items];
+      entries.forEach(({ product, quantity = 1, selectedSize }) => {
+        if (
+          product.active === false ||
+          product.availabilityStatus === 'discontinued' ||
+          !product.inStock ||
+          product.stock <= 0
+        ) {
+          return;
+        }
+        const size = selectedSize || product.availableSizes[0] || 'Standard';
+        const qtyToAdd = Math.max(1, quantity);
+        const idx = next.findIndex((i) => i.productId === product.id && i.selectedSize === size);
+        if (idx >= 0) {
+          next[idx] = {
+            ...next[idx],
+            quantity: Math.min(product.stock || 999999, next[idx].quantity + qtyToAdd),
+            pricePerUnit: product.pricePerUnit,
+            maxStock: product.stock,
+          };
+        } else {
+          next.push({
+            productId: product.id,
+            slug: product.slug,
+            name: product.name,
+            category: product.category,
+            grade: product.grade,
+            pricePerUnit: product.pricePerUnit,
+            unit: product.unit,
+            quantity: Math.min(product.stock || 999999, qtyToAdd),
+            selectedSize: size,
+            image: product.images[0] || '',
+            maxStock: product.stock,
+          });
+        }
+      });
       persist(next);
     },
     [items, persist]
@@ -169,6 +210,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...totals,
         loading,
         addItem,
+        addItems,
         updateQuantity,
         removeItem,
         clearCart,
